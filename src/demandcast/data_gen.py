@@ -93,7 +93,7 @@ def generate_sales(config: DemandCastConfig | None = None) -> pd.DataFrame:
 
             # A plausible end-of-day shelf count for the reorder report.
             on_hand = np.maximum(
-                0, np.round(mean_demand * rng.uniform(1.5, 9.0, cfg.days) - units_sold)
+                0, np.round(mean_demand * rng.uniform(2.0, 17.0, cfg.days) - units_sold)
             ).astype(int)
 
             frames.append(
