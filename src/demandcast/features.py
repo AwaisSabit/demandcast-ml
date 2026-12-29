@@ -56,3 +56,81 @@ def calendar_columns() -> list[str]:
 
 def lag_columns(config: DemandCastConfig) -> list[str]:
     return [f"lag_{lag}" for lag in config.lags] + ["stockout_lag_1"]
+
+
+def add_rolling_features(frame: pd.DataFrame, config: DemandCastConfig) -> pd.DataFrame:
+    """Trailing mean/std of demand and trailing price level, all shifted."""
+    df = frame.sort_values(GROUP_COLUMNS + ["date"]).copy()
+    shifted = df.groupby(GROUP_COLUMNS, sort=False)[TARGET].shift(1)
+    df["_shifted_units"] = shifted
+    grouped_shifted = df.groupby(GROUP_COLUMNS, sort=False)["_shifted_units"]
+    for window in config.rolling_windows:
+        df[f"rolling_mean_{window}"] = grouped_shifted.transform(
+            lambda s: s.rolling(window, min_periods=window).mean()
+        )
+        df[f"rolling_std_{window}"] = grouped_shifted.transform(
+            lambda s: s.rolling(window, min_periods=window).std()
+        )
+    shortest = min(config.rolling_windows)
+    longest = max(config.rolling_windows)
+    df["rolling_mean_ratio"] = df[f"rolling_mean_{shortest}"] / df[f"rolling_mean_{longest}"]
+
+    # Price relative to its own trailing average: captures a discount or a
+    # price rise without ever looking at future prices.
+    df["_shifted_price"] = df.groupby(GROUP_COLUMNS, sort=False)["price_rs"].shift(1)
+    trailing_price = df.groupby(GROUP_COLUMNS, sort=False)["_shifted_price"].transform(
+        lambda s: s.rolling(28, min_periods=7).mean()
+    )
+    df["price_vs_trailing"] = df["price_rs"] / trailing_price
+    df["log_price"] = np.log(df["price_rs"])
+    return df.drop(columns=["_shifted_units", "_shifted_price"])
+
+
+def add_series_indicators(frame: pd.DataFrame) -> pd.DataFrame:
+    """One-hot store and SKU columns so models can learn series levels."""
+    df = frame.copy()
+    for store_id in sorted(df["store_id"].unique()):
+        df[f"store__{store_id}"] = (df["store_id"] == store_id).astype(int)
+    for sku in sorted(df["sku"].unique()):
+        df[f"sku__{sku}"] = (df["sku"] == sku).astype(int)
+    return df
+
+
+def rolling_columns(config: DemandCastConfig) -> list[str]:
+    columns: list[str] = []
+    for window in config.rolling_windows:
+        columns += [f"rolling_mean_{window}", f"rolling_std_{window}"]
+    return columns + ["rolling_mean_ratio", "price_vs_trailing", "log_price"]
+
+
+def feature_columns(frame: pd.DataFrame, config: DemandCastConfig) -> list[str]:
+    """Ordered model input columns present in a built feature frame."""
+    base = (
+        calendar_columns()
+        + lag_columns(config)
+        + rolling_columns(config)
+        + ["price_rs", "promo", "is_holiday"]
+    )
+    indicators = [c for c in frame.columns if c.startswith(("store__", "sku__"))]
+    return base + sorted(indicators)
+
+
+def build_features(
+    frame: pd.DataFrame,
+    config: DemandCastConfig | None = None,
+    drop_incomplete: bool = True,
+) -> pd.DataFrame:
+    """Build the full feature frame, sorted by date, store and SKU.
+
+    Rows without enough history for every lag/rolling window are dropped
+    unless ``drop_incomplete`` is False (used when forecasting, where the
+    future rows are appended to real history first).
+    """
+    cfg = config or DemandCastConfig()
+    df = add_calendar_features(frame)
+    df = add_lag_features(df, cfg)
+    df = add_rolling_features(df, cfg)
+    df = add_series_indicators(df)
+    if drop_incomplete:
+        df = df.dropna(subset=lag_columns(cfg) + rolling_columns(cfg))
+    return df.sort_values(["date", "store_id", "sku"]).reset_index(drop=True)
