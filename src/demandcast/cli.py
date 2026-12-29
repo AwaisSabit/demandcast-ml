@@ -27,10 +27,16 @@ from .backtest import run_backtest
 from .config import DemandCastConfig
 from .data_gen import generate_sales
 from .features import build_features, feature_columns
-from .forecast import choose_model
+from .forecast import choose_model, forecast_demand
 from .logging_utils import configure_logging
 from .models import MODEL_NAMES, fit_model
-from .report import write_backtest_outputs
+from .reorder import build_reorder_report
+from .report import (
+    write_backtest_outputs,
+    write_forecast_csv,
+    write_reorder_outputs,
+    write_summary,
+)
 from .validation import SalesDataError, load_sales_csv, validate_sales
 
 logger = logging.getLogger(__name__)
@@ -143,6 +149,79 @@ def cmd_evaluate(args: argparse.Namespace, config: DemandCastConfig) -> int:
     return 0
 
 
+def cmd_forecast(args: argparse.Namespace, config: DemandCastConfig) -> int:
+    sales, source = load_input(args, config)
+    forecast = forecast_demand(sales, config)
+    path = write_forecast_csv(forecast, args.output_dir)
+    daily = forecast.groupby("date")["forecast_units"].sum()
+    print(f"Data: {source}")
+    print(f"Forecast ({forecast['model'].iloc[0]}), {config.forecast_horizon} days, "
+          f"{forecast['forecast_units'].sum():,.1f} total units:")
+    for day, total in daily.items():
+        print(f"  {day.date()}  {total:8.1f} units")
+    print(f"Forecast CSV: {path}")
+    return 0
+
+
+def cmd_report(args: argparse.Namespace, config: DemandCastConfig) -> int:
+    sales, source = load_input(args, config)
+    # The reorder maths needs at least lead + review days of forecast.
+    needed = config.lead_time_days + config.review_period_days
+    forecast_config = dataclasses.replace(
+        config, forecast_horizon=max(config.forecast_horizon, needed)
+    )
+    forecast = forecast_demand(sales, forecast_config)
+    report = build_reorder_report(sales, config, forecast=forecast)
+    paths = write_reorder_outputs(report, args.output_dir)
+    write_forecast_csv(forecast, args.output_dir)
+    print(f"Data: {source}")
+    print(f"Reorder report: {int((report['status'] == 'order_now').sum())} order now, "
+          f"{int((report['status'] == 'watch').sum())} watch, "
+          f"{int((report['status'] == 'ok').sum())} ok "
+          f"(lead time {config.lead_time_days} days, service level {config.service_level:.0%})")
+    print(f"Suggested: {int(report['suggested_order_qty'].sum()):,} units, "
+          f"Rs {report['estimated_order_cost_rs'].sum():,.2f}")
+    print(f"CSV: {paths['csv']}  Markdown: {paths['markdown']}")
+    return 0
+
+
+def cmd_all(args: argparse.Namespace, config: DemandCastConfig) -> int:
+    sales, source = load_input(args, config)
+    result = run_backtest(sales, config)
+    write_backtest_outputs(result, args.output_dir)
+
+    needed = config.lead_time_days + config.review_period_days
+    forecast_config = dataclasses.replace(
+        config, forecast_horizon=max(config.forecast_horizon, needed)
+    )
+    forecast = forecast_demand(sales, forecast_config, model_name=result.best_model)
+    write_forecast_csv(forecast, args.output_dir)
+
+    report = build_reorder_report(sales, config, forecast=forecast)
+    write_reorder_outputs(report, args.output_dir)
+    summary_paths = write_summary(
+        config, sales, result, forecast, report, args.output_dir, source
+    )
+
+    best = result.score_for(result.best_model)
+    seasonal = result.score_for("seasonal_naive_lag_7")
+    print(f"Data: {source}")
+    print(f"Sales: {len(sales):,} rows, {sales.groupby(['store_id', 'sku']).ngroups} series, "
+          f"{sales['date'].min().date()} to {sales['date'].max().date()}")
+    print(f"Backtest: held-out {config.backtest_horizon} days from {result.cutoff.date()} "
+          f"({result.test_rows:,} rows, same rows for every contender)")
+    print(result.scores.round(2).to_string(index=False))
+    print(f"Best model: {result.best_model} (WAPE {best['wape_pct']:.2f}% vs "
+          f"seasonal-naive {seasonal['wape_pct']:.2f}%)")
+    print(f"Forecast: {len(forecast) // max(1, forecast['date'].nunique())} series x "
+          f"{forecast['date'].nunique()} days, {forecast['forecast_units'].sum():,.1f} units")
+    print(f"Reorder: {int((report['status'] == 'order_now').sum())} of {len(report)} series "
+          f"order now; suggested {int(report['suggested_order_qty'].sum()):,} units, "
+          f"Rs {report['estimated_order_cost_rs'].sum():,.2f}")
+    print(f"Summary: {summary_paths['markdown']}  Outputs in {args.output_dir}/")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -156,11 +235,11 @@ def main(argv: list[str] | None = None) -> int:
         "generate": cmd_generate,
         "train": cmd_train,
         "evaluate": cmd_evaluate,
+        "forecast": cmd_forecast,
+        "report": cmd_report,
+        "all": cmd_all,
     }
-    handler = handlers.get(args.command)
-    if handler is None:  # forecast/report/all are added with their commands
-        print(f"error: command {args.command!r} is not available yet", file=sys.stderr)
-        return 2
+    handler = handlers[args.command]
     try:
         return handler(args, config)
     except SalesDataError as exc:
