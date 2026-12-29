@@ -49,7 +49,7 @@ def validate_sales(frame: pd.DataFrame, min_days: int = MIN_DAYS_PER_SERIES) -> 
         if column not in df.columns:
             df[column] = default
 
-    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df["date"] = pd.to_datetime(df["date"], errors="coerce", format="mixed")
     if df["date"].isna().any():
         raise SalesDataError("some dates could not be parsed")
     df["date"] = df["date"].dt.normalize()
