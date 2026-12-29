@@ -27,8 +27,9 @@ def make_model(name: str, config: DemandCastConfig):
         return make_pipeline(StandardScaler(), Ridge(alpha=10.0))
     if name == "random_forest":
         return RandomForestRegressor(
-            n_estimators=220,
+            n_estimators=160,
             min_samples_leaf=2,
+            max_features="sqrt",
             n_jobs=-1,
             random_state=config.seed,
         )
