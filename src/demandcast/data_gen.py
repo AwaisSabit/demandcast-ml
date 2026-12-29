@@ -54,7 +54,7 @@ def generate_sales(config: DemandCastConfig | None = None) -> pd.DataFrame:
     dates = pd.date_range(cfg.start_date, periods=cfg.days, freq="D")
     day_index = np.arange(cfg.days)
     festival = _is_festival(dates)
-    dow_factor = DOW_MULTIPLIERS[dates.dayofweek.to_numpy()]
+    dow_factor = DOW_MULTIPLIERS[np.array([d.weekday() for d in dates])]
 
     frames: list[pd.DataFrame] = []
     for store in STORES:

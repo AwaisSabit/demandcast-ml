@@ -54,7 +54,7 @@ def test_no_duplicate_series_days(sales):
 
 
 def test_weekend_demand_beats_monday(sales):
-    by_dow = sales.groupby(sales["date"].dt.dayofweek)["units_sold"].mean()
+    by_dow = sales.groupby(sales["date"].dt.weekday)["units_sold"].mean()
     assert by_dow.loc[5] > by_dow.loc[0]  # Saturday > Monday
 
 
